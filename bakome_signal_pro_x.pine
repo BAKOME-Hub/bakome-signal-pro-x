@@ -1,0 +1,152 @@
+//@version=6
+indicator("BAKOME SIGNAL PRO X", overlay=true, max_labels_count=500)
+
+//========================= INPUTS =========================//
+scoreMin      = input.int(3, "Score Minimum", minval=1, maxval=10)
+emaFast       = input.int(50, "EMA Trend")
+adxPeriod     = input.int(14, "ADX Period")
+adxMin        = input.float(18.0, "ADX Minimum")
+atrPeriod     = input.int(14, "ATR Period")
+riskRR        = input.float(1.5, "Minimum RR")
+
+showDashboard = input.bool(true, "Dashboard")
+showSignals   = input.bool(true, "Signals")
+showTP_SL     = input.bool(true, "TP/SL")
+useMetals     = input.bool(true, "Show Metals Dashboard")
+
+//========================= DONNÉES MULTI-TIMEFRAME =========================//
+// Récupération des EMA sur H1, H4, Daily
+emaH1 = request.security(syminfo.tickerid, "60", ta.ema(close, emaFast))
+emaH4 = request.security(syminfo.tickerid, "240", ta.ema(close, emaFast))
+emaD1 = request.security(syminfo.tickerid, "D", ta.ema(close, 200))
+
+// Tendance : comparaison du prix actuel (timeframe courant) avec l'EMA supérieure
+trendH1 = close > emaH1 ? 1 : -1
+trendH4 = close > emaH4 ? 1 : -1
+trendD1 = close > emaD1 ? 1 : -1
+
+// Indicateurs techniques locaux
+atr = ta.atr(atrPeriod)
+adx = ta.adx(adxPeriod)
+
+//========================= SMC FEATURES =========================//
+// Fair Value Gap
+bullFVG = low > high[2]
+bearFVG = high < low[2]
+
+// Liquidity Sweep (utilisation des plus hauts/bas sur 10 bougies)
+lowest10 = ta.lowest(low, 10)
+highest10 = ta.highest(high, 10)
+bullSweep = low < lowest10[1] and close > low[1]
+bearSweep = high > highest10[1] and close < high[1]
+
+// Engulfing
+bullEngulf = close > open and close[1] < open[1] and close > open[1]
+bearEngulf = close < open and close[1] > open[1] and close < open[1]
+
+// Pin Bar (ombre longue)
+bullPin = (close - low) > (high - low) * 0.6
+bearPin = (high - close) > (high - low) * 0.6
+
+//========================= SCORE ENGINE =========================//
+var int bullScore = 0
+var int bearScore = 0
+bullScore := 0
+bearScore := 0
+
+bullScore += trendH4 == 1 ? 2 : 0        // H4 trend prioritaire
+bullScore += trendH1 == 1 ? 1 : 0
+bullScore += bullFVG ? 1 : 0
+bullScore += bullSweep ? 2 : 0
+bullScore += bullEngulf ? 1 : 0
+bullScore += bullPin ? 1 : 0
+bullScore += trendD1 == 1 ? 1 : 0
+
+bearScore += trendH4 == -1 ? 2 : 0
+bearScore += trendH1 == -1 ? 1 : 0
+bearScore += bearFVG ? 1 : 0
+bearScore += bearSweep ? 2 : 0
+bearScore += bearEngulf ? 1 : 0
+bearScore += bearPin ? 1 : 0
+bearScore += trendD1 == -1 ? 1 : 0
+
+//========================= SIGNAL VALIDATION =========================//
+buyRaw  = bullScore >= scoreMin and adx >= adxMin
+sellRaw = bearScore >= scoreMin and adx >= adxMin
+
+// Calcul TP/SL basé sur ATR
+slBuy   = close - atr * 1.2
+tpBuy   = close + atr * 2.5
+slSell  = close + atr * 1.2
+tpSell  = close - atr * 2.5
+
+rrBuy   = (tpBuy - close) / (close - slBuy)
+rrSell  = (close - tpSell) / (slSell - close)
+
+buySignal  = buyRaw and rrBuy >= riskRR
+sellSignal = sellRaw and rrSell >= riskRR
+
+//========================= AFFICHAGE DES SIGNAUX =========================//
+if showSignals
+    if buySignal
+        label.new(bar_index, low, "BUY\n" + str.tostring(bullScore),
+         style=label.style_label_up, color=color.lime, textcolor=color.black, size=size.small)
+    if sellSignal
+        label.new(bar_index, high, "SELL\n" + str.tostring(bearScore),
+         style=label.style_label_down, color=color.red, textcolor=color.white, size=size.small)
+
+//========================= LIGNES TP/SL (uniquement sur la barre de signal) =========================//
+if showTP_SL
+    line.new(bar_index, tpBuy, bar_index+1, tpBuy, color=color.green, width=2, style=line.style_dotted)
+    line.new(bar_index, slBuy, bar_index+1, slBuy, color=color.red, width=2, style=line.style_dotted)
+    line.new(bar_index, tpSell, bar_index+1, tpSell, color=color.green, width=2, style=line.style_dotted)
+    line.new(bar_index, slSell, bar_index+1, slSell, color=color.red, width=2, style=line.style_dotted)
+
+//========================= TABLEAU DE BORD (créé une seule fois, mis à jour à chaque barre) =========================//
+var table dash = table.new(position.top_right, 2, 10, bgcolor=color.new(color.black, 80))
+
+if barstate.islast
+    table.cell(dash, 0, 0, "BAKOME SIGNAL PRO X", text_color=color.yellow)
+    table.cell(dash, 1, 0, syminfo.ticker)
+
+    table.cell(dash, 0, 1, "ADX")
+    table.cell(dash, 1, 1, str.tostring(adx, "#.0"))
+
+    table.cell(dash, 0, 2, "H1")
+    table.cell(dash, 1, 2, trendH1 == 1 ? "BULL" : "BEAR")
+
+    table.cell(dash, 0, 3, "H4")
+    table.cell(dash, 1, 3, trendH4 == 1 ? "BULL" : "BEAR")
+
+    table.cell(dash, 0, 4, "D1")
+    table.cell(dash, 1, 4, trendD1 == 1 ? "BULL" : "BEAR")
+
+    // Métaux (or, argent, pétrole) – optionnels
+    if useMetals
+        goldPrice   = request.security("OANDA:XAUUSD", timeframe.period, close)
+        silverPrice = request.security("OANDA:XAGUSD", timeframe.period, close)
+        oilPrice    = request.security("TVC:USOIL", timeframe.period, close)
+        goldTrend   = goldPrice > ta.sma(goldPrice, 20)
+        silverTrend = silverPrice > ta.sma(silverPrice, 20)
+        oilTrend    = oilPrice > ta.sma(oilPrice, 20)
+
+        table.cell(dash, 0, 5, "GOLD")
+        table.cell(dash, 1, 5, goldTrend ? "BULL" : "BEAR")
+        table.cell(dash, 0, 6, "SILVER")
+        table.cell(dash, 1, 6, silverTrend ? "BULL" : "BEAR")
+        table.cell(dash, 0, 7, "OIL")
+        table.cell(dash, 1, 7, oilTrend ? "BULL" : "BEAR")
+
+        table.cell(dash, 0, 8, "BUY SCORE")
+        table.cell(dash, 1, 8, str.tostring(bullScore))
+        table.cell(dash, 0, 9, "SELL SCORE")
+        table.cell(dash, 1, 9, str.tostring(bearScore))
+    else
+        table.cell(dash, 0, 5, "BUY SCORE")
+        table.cell(dash, 1, 5, str.tostring(bullScore))
+        table.cell(dash, 0, 6, "SELL SCORE")
+        table.cell(dash, 1, 6, str.tostring(bearScore))
+
+//========================= ALERTES =========================//
+alertcondition(buySignal, title="BUY SIGNAL", message="BAKOME BUY SIGNAL")
+alertcondition(sellSignal, title="SELL SIGNAL", message="BAKOME SELL SIGNAL")
